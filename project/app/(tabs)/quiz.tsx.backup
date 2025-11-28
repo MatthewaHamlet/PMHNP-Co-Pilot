@@ -1,0 +1,693 @@
+import { View, Text, StyleSheet, ScrollView, SafeAreaView, TouchableOpacity, TextInput as RNTextInput, Modal, ActivityIndicator } from 'react-native';
+import { useState, useEffect } from 'react';
+import { useRouter } from 'expo-router';
+import { CheckCircle2, Circle, ChevronRight, MessageSquare, X, Send, AlertTriangle } from 'lucide-react-native';
+import { colors, spacing, radius } from '@/constants/colors';
+import Button from '@/components/Button';
+import Card from '@/components/Card';
+import { NeuronNetworkIcon } from '@/components/AppIcon';
+import { getRandomQuestions, startQuizAttempt, submitQuestionResponse, completeQuizAttempt, QuizQuestion } from '@/services/quizService';
+import { supabase } from '@/lib/supabase';
+
+export default function QuizScreen() {
+  const router = useRouter();
+  const [selectedOption, setSelectedOption] = useState<string | null>(null);
+  const [showRationale, setShowRationale] = useState(false);
+  const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0);
+  const [questions, setQuestions] = useState<QuizQuestion[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [quizAttemptId, setQuizAttemptId] = useState<string | null>(null);
+  const [correctAnswers, setCorrectAnswers] = useState(0);
+  const [showCommentModal, setShowCommentModal] = useState(false);
+  const [commentText, setCommentText] = useState('');
+  const [showAITutor, setShowAITutor] = useState(false);
+  const [aiMessage, setAIMessage] = useState('');
+  const [aiConversation, setAIConversation] = useState<Array<{ role: 'user' | 'ai'; message: string }>>([]);
+  const [showComments, setShowComments] = useState(false);
+  const [comments, setComments] = useState<Array<{ id: string; author: string; text: string; date: string; likes: number }>>([    { id: '1', author: 'Sarah M.', text: 'Great question! I initially picked B but the explanation helped me understand why medical workup is critical.', date: '2 days ago', likes: 12 },
+    { id: '2', author: 'John D.', text: 'This is a common mistake on boards. Always rule out organic causes first!', date: '5 days ago', likes: 8 },
+  ]);
+
+  const handleExit = () => {
+    router.back();
+  };
+
+  const mockQuestion = {
+    stem: 'A 45-year-old woman presents with persistent sad mood, loss of interest in activities, and difficulty sleeping for the past 3 weeks. She has no history of manic episodes. What is the most appropriate initial treatment?',
+    options: {
+      A: 'Start with cognitive behavioral therapy alone',
+      B: 'Prescribe an SSRI immediately',
+      C: 'Order comprehensive metabolic panel and thyroid studies',
+      D: 'Refer to psychiatric hospitalization',
+    },
+    correct: 'C',
+    rationales: {
+      A: 'While CBT is effective for depression, ruling out medical causes should come first.',
+      B: 'SSRIs are appropriate, but medical workup should be done first to rule out organic causes.',
+      C: 'Correct. Medical conditions (thyroid disorders, metabolic abnormalities) must be ruled out before diagnosing primary depression.',
+      D: 'Hospitalization is not indicated without evidence of acute safety risk or severe impairment.',
+    },
+  };
+
+  const handleSubmit = () => {
+    if (!selectedOption) return;
+    setShowRationale(true);
+  };
+
+  const handleNext = () => {
+    setSelectedOption(null);
+    setShowRationale(false);
+  };
+
+  const handleSendAIMessage = () => {
+    if (!aiMessage.trim()) return;
+    const newConversation = [...aiConversation, { role: 'user' as const, message: aiMessage }];
+    setAIConversation(newConversation);
+    setAIMessage('');
+
+    setTimeout(() => {
+      const aiResponse = {
+        role: 'ai' as const,
+        message: 'Great question! Let me help you understand this concept better. The correct approach here involves...'
+      };
+      setAIConversation([...newConversation, aiResponse]);
+    }, 1000);
+  };
+
+  const handleSubmitComment = () => {
+    if (!commentText.trim()) return;
+    const newComment = {
+      id: Date.now().toString(),
+      author: 'You',
+      text: commentText,
+      date: 'Just now',
+      likes: 0,
+    };
+    setComments([newComment, ...comments]);
+    setCommentText('');
+    setShowCommentModal(false);
+  };
+
+  const isCorrect = selectedOption === mockQuestion.correct;
+
+  return (
+    <SafeAreaView style={styles.safeArea}>
+      <View style={styles.container}>
+        <View style={styles.appHeader}>
+          <View style={styles.iconTitleRow}>
+            <NeuronNetworkIcon size={36} />
+            <View>
+              <Text style={styles.appTitle}>PMHNP Co-Pilot</Text>
+              <Text style={styles.tagline}>Your Study Partner</Text>
+            </View>
+          </View>
+        </View>
+
+        <View style={styles.header}>
+          <View style={styles.headerTop}>
+            <Text style={styles.progress}>
+              Question {currentQuestion} of {totalQuestions}
+            </Text>
+            <TouchableOpacity onPress={handleExit} style={styles.exitButton}>
+              <X size={20} color={colors.error} />
+            </TouchableOpacity>
+          </View>
+          <View style={styles.progressBar}>
+            <View style={[styles.progressFill, { width: `${(currentQuestion / totalQuestions) * 100}%` }]} />
+          </View>
+        </View>
+
+        <ScrollView contentContainerStyle={styles.scrollContent}>
+          <Card>
+            <Text style={styles.stem}>{mockQuestion.stem}</Text>
+          </Card>
+
+          <View style={styles.optionsContainer}>
+            {Object.entries(mockQuestion.options).map(([key, value]) => (
+              <OptionCard
+                key={key}
+                letter={key}
+                text={value}
+                selected={selectedOption === key}
+                correct={showRationale && key === mockQuestion.correct}
+                incorrect={showRationale && selectedOption === key && key !== mockQuestion.correct}
+                disabled={showRationale}
+                onPress={() => setSelectedOption(key)}
+              />
+            ))}
+          </View>
+
+          {showRationale && (
+            <Card style={styles.rationaleCard}>
+              <View style={styles.rationaleHeader}>
+                {isCorrect ? (
+                  <CheckCircle2 size={24} color={colors.success} />
+                ) : (
+                  <Circle size={24} color={colors.error} />
+                )}
+                <Text style={[styles.rationaleTitle, isCorrect ? styles.correct : styles.incorrect]}>
+                  {isCorrect ? 'Correct!' : 'Incorrect'}
+                </Text>
+              </View>
+
+              {Object.entries(mockQuestion.rationales).map(([key, rationale]) => (
+                <View key={key} style={styles.rationaleItem}>
+                  <Text style={styles.rationaleLabel}>
+                    Option {key}:{' '}
+                    {key === mockQuestion.correct && (
+                      <Text style={styles.correctLabel}>(Correct)</Text>
+                    )}
+                  </Text>
+                  <Text style={styles.rationaleText}>{rationale}</Text>
+                </View>
+              ))}
+            </Card>
+          )}
+
+          {showRationale && (
+            <View>
+              <TouchableOpacity
+                style={styles.commentButton}
+                onPress={() => setShowAITutor(true)}
+              >
+                <MessageSquare size={20} color={colors.primary} />
+                <Text style={styles.commentButtonText}>Ask AI Tutor</Text>
+              </TouchableOpacity>
+
+              <Card style={styles.commentsSection}>
+                <View style={styles.commentsSectionHeader}>
+                  <Text style={styles.commentsSectionTitle}>Student Comments ({comments.length})</Text>
+                  <TouchableOpacity onPress={() => setShowCommentModal(true)}>
+                    <Text style={styles.addCommentText}>+ Add Comment</Text>
+                  </TouchableOpacity>
+                </View>
+
+                {comments.length > 0 ? (
+                  <View style={styles.commentsList}>
+                    {comments.slice(0, showComments ? comments.length : 2).map((comment) => (
+                      <View key={comment.id} style={styles.commentItem}>
+                        <View style={styles.commentHeader}>
+                          <Text style={styles.commentAuthor}>{comment.author}</Text>
+                          <Text style={styles.commentDate}>{comment.date}</Text>
+                        </View>
+                        <Text style={styles.commentText}>{comment.text}</Text>
+                        <Text style={styles.commentLikes}>{comment.likes} helpful</Text>
+                      </View>
+                    ))}
+                    {comments.length > 2 && (
+                      <TouchableOpacity onPress={() => setShowComments(!showComments)}>
+                        <Text style={styles.showMoreText}>
+                          {showComments ? 'Show less' : `Show ${comments.length - 2} more comments`}
+                        </Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
+                ) : (
+                  <Text style={styles.noCommentsText}>No comments yet. Be the first to comment!</Text>
+                )}
+              </Card>
+            </View>
+          )}
+        </ScrollView>
+
+        <View style={styles.footer}>
+          {!showRationale ? (
+            <Button
+              label="Submit Answer"
+              onPress={handleSubmit}
+              disabled={!selectedOption}
+              size="lg"
+              style={{ width: '100%' }}
+            />
+          ) : (
+            <Button
+              label="Next Question"
+              onPress={handleNext}
+              variant="secondary"
+              size="lg"
+              style={{ width: '100%' }}
+            />
+          )}
+        </View>
+
+        <Modal
+          visible={showAITutor}
+          animationType="slide"
+          transparent={true}
+          onRequestClose={() => setShowAITutor(false)}
+        >
+          <View style={styles.modalOverlay}>
+            <View style={styles.modalContent}>
+              <View style={styles.modalHeader}>
+                <Text style={styles.modalTitle}>AI Tutor</Text>
+                <TouchableOpacity onPress={() => setShowAITutor(false)}>
+                  <X size={24} color={colors.text.secondary} />
+                </TouchableOpacity>
+              </View>
+
+              <ScrollView style={styles.conversationScroll}>
+                {aiConversation.map((msg, idx) => (
+                  <View
+                    key={idx}
+                    style={[
+                      styles.messageBox,
+                      msg.role === 'user' ? styles.userMessage : styles.aiMessage,
+                    ]}
+                  >
+                    <Text style={styles.messageText}>{msg.message}</Text>
+                  </View>
+                ))}
+              </ScrollView>
+
+              <View style={styles.inputRow}>
+                <RNTextInput
+                  style={styles.aiInput}
+                  placeholder="Ask a question..."
+                  placeholderTextColor={colors.text.tertiary}
+                  value={aiMessage}
+                  onChangeText={setAIMessage}
+                />
+                <TouchableOpacity
+                  style={styles.sendButton}
+                  onPress={handleSendAIMessage}
+                  disabled={!aiMessage.trim()}
+                >
+                  <Send size={20} color={aiMessage.trim() ? colors.primary : colors.text.tertiary} />
+                </TouchableOpacity>
+              </View>
+            </View>
+          </View>
+        </Modal>
+
+        <Modal
+          visible={showCommentModal}
+          animationType="slide"
+          transparent={true}
+          onRequestClose={() => setShowCommentModal(false)}
+        >
+          <View style={styles.modalOverlay}>
+            <View style={styles.modalContent}>
+              <View style={styles.modalHeader}>
+                <Text style={styles.modalTitle}>Add Comment</Text>
+                <TouchableOpacity onPress={() => setShowCommentModal(false)}>
+                  <X size={24} color={colors.text.secondary} />
+                </TouchableOpacity>
+              </View>
+
+              <Text style={styles.modalDescription}>
+                Share your thoughts, insights, or questions about this question with other students.
+              </Text>
+
+              <RNTextInput
+                style={styles.commentInput}
+                placeholder="Write your comment..."
+                placeholderTextColor={colors.text.tertiary}
+                value={commentText}
+                onChangeText={setCommentText}
+                multiline
+                numberOfLines={6}
+                textAlignVertical="top"
+              />
+
+              <View style={styles.modalActions}>
+                <Button
+                  label="Cancel"
+                  onPress={() => {
+                    setCommentText('');
+                    setShowCommentModal(false);
+                  }}
+                  variant="secondary"
+                  size="md"
+                />
+                <Button
+                  label="Post Comment"
+                  onPress={handleSubmitComment}
+                  disabled={!commentText.trim()}
+                  size="md"
+                />
+              </View>
+            </View>
+          </View>
+        </Modal>
+      </View>
+    </SafeAreaView>
+  );
+}
+
+function OptionCard({
+  letter,
+  text,
+  selected,
+  correct,
+  incorrect,
+  disabled,
+  onPress,
+}: {
+  letter: string;
+  text: string;
+  selected: boolean;
+  correct: boolean;
+  incorrect: boolean;
+  disabled: boolean;
+  onPress: () => void;
+}) {
+  const borderColor = correct
+    ? colors.success
+    : incorrect
+    ? colors.error
+    : selected
+    ? colors.primary
+    : colors.border;
+
+  const backgroundColor = correct
+    ? colors.success + '10'
+    : incorrect
+    ? colors.error + '10'
+    : selected
+    ? colors.primary + '10'
+    : colors.surface;
+
+  return (
+    <TouchableOpacity onPress={onPress} disabled={disabled} activeOpacity={0.7}>
+      <View style={[styles.optionCard, { borderColor, backgroundColor }]}>
+        <View style={[styles.optionLetter, { borderColor }]}>
+          <Text style={[styles.optionLetterText, { color: borderColor }]}>{letter}</Text>
+        </View>
+        <Text style={styles.optionText}>{text}</Text>
+      </View>
+    </TouchableOpacity>
+  );
+}
+
+const styles = StyleSheet.create({
+  safeArea: {
+    flex: 1,
+    backgroundColor: colors.background,
+  },
+  container: {
+    flex: 1,
+  },
+  appHeader: {
+    padding: spacing.lg,
+    backgroundColor: colors.surface,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.border,
+  },
+  iconTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+  },
+  appTitle: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: colors.primary,
+  },
+  tagline: {
+    fontSize: 10,
+    color: colors.text.tertiary,
+    marginTop: 2,
+  },
+  header: {
+    padding: spacing.lg,
+    backgroundColor: colors.surface,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.border,
+  },
+  headerTop: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: spacing.sm,
+  },
+  progress: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: colors.text.primary,
+  },
+  exitButton: {
+    padding: spacing.xs,
+  },
+  progressBar: {
+    height: 6,
+    backgroundColor: colors.background,
+    borderRadius: radius.sm,
+    overflow: 'hidden',
+  },
+  progressFill: {
+    height: '100%',
+    backgroundColor: colors.primary,
+  },
+  scrollContent: {
+    padding: spacing.lg,
+    paddingBottom: spacing.xxl,
+  },
+  stem: {
+    fontSize: 16,
+    lineHeight: 24,
+    color: colors.text.primary,
+  },
+  optionsContainer: {
+    gap: spacing.md,
+  },
+  optionCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: spacing.lg,
+    borderRadius: radius.lg,
+    borderWidth: 2,
+    gap: spacing.md,
+  },
+  optionLetter: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    borderWidth: 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  optionLetterText: {
+    fontSize: 16,
+    fontWeight: '700',
+  },
+  optionText: {
+    flex: 1,
+    fontSize: 15,
+    lineHeight: 22,
+    color: colors.text.primary,
+  },
+  rationaleCard: {
+    backgroundColor: colors.surfaceAlt,
+    marginTop: spacing.lg,
+  },
+  rationaleHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+    marginBottom: spacing.lg,
+  },
+  rationaleTitle: {
+    fontSize: 18,
+    fontWeight: '700',
+  },
+  correct: {
+    color: colors.success,
+  },
+  incorrect: {
+    color: colors.error,
+  },
+  rationaleItem: {
+    marginBottom: spacing.md,
+  },
+  rationaleLabel: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: colors.text.primary,
+    marginBottom: spacing.xs,
+  },
+  correctLabel: {
+    color: colors.success,
+    fontWeight: '700',
+  },
+  rationaleText: {
+    fontSize: 14,
+    lineHeight: 20,
+    color: colors.text.secondary,
+  },
+  footer: {
+    padding: spacing.lg,
+    backgroundColor: colors.surface,
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
+  },
+  commentButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: spacing.sm,
+    padding: spacing.md,
+    marginTop: spacing.md,
+    backgroundColor: colors.surface,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.primary,
+  },
+  commentButtonText: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: colors.primary,
+  },
+  commentsSection: {
+    marginTop: spacing.md,
+    padding: spacing.lg,
+  },
+  commentsSectionHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: spacing.md,
+  },
+  commentsSectionTitle: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: colors.text.primary,
+  },
+  addCommentText: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: colors.primary,
+  },
+  commentsList: {
+    gap: spacing.md,
+  },
+  commentItem: {
+    paddingBottom: spacing.md,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.border,
+  },
+  commentHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    marginBottom: spacing.xs,
+  },
+  commentAuthor: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: colors.text.primary,
+  },
+  commentDate: {
+    fontSize: 12,
+    color: colors.text.tertiary,
+  },
+  commentText: {
+    fontSize: 14,
+    color: colors.text.secondary,
+    lineHeight: 20,
+    marginBottom: spacing.xs,
+  },
+  commentLikes: {
+    fontSize: 12,
+    color: colors.accent,
+    fontWeight: '600',
+  },
+  showMoreText: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: colors.primary,
+    textAlign: 'center',
+    paddingVertical: spacing.sm,
+  },
+  noCommentsText: {
+    fontSize: 14,
+    color: colors.text.tertiary,
+    textAlign: 'center',
+    fontStyle: 'italic',
+  },
+  conversationScroll: {
+    maxHeight: 300,
+    marginBottom: spacing.md,
+  },
+  messageBox: {
+    padding: spacing.md,
+    borderRadius: radius.md,
+    marginBottom: spacing.sm,
+    maxWidth: '80%',
+  },
+  userMessage: {
+    alignSelf: 'flex-end',
+    backgroundColor: colors.primary + '20',
+  },
+  aiMessage: {
+    alignSelf: 'flex-start',
+    backgroundColor: colors.surfaceAlt,
+  },
+  messageText: {
+    fontSize: 14,
+    color: colors.text.primary,
+    lineHeight: 20,
+  },
+  inputRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
+  aiInput: {
+    flex: 1,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.md,
+    padding: spacing.md,
+    fontSize: 14,
+    color: colors.text.primary,
+    backgroundColor: colors.background,
+  },
+  sendButton: {
+    padding: spacing.md,
+  },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.5)',
+    justifyContent: 'flex-end',
+  },
+  modalContent: {
+    backgroundColor: colors.surface,
+    borderTopLeftRadius: radius.xl,
+    borderTopRightRadius: radius.xl,
+    padding: spacing.xl,
+    paddingBottom: spacing.xxl,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: spacing.md,
+  },
+  modalTitle: {
+    fontSize: 20,
+    fontWeight: '700',
+    color: colors.primary,
+  },
+  modalDescription: {
+    fontSize: 14,
+    color: colors.text.secondary,
+    lineHeight: 20,
+    marginBottom: spacing.lg,
+  },
+  commentInput: {
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.md,
+    padding: spacing.md,
+    fontSize: 14,
+    color: colors.text.primary,
+    backgroundColor: colors.background,
+    minHeight: 120,
+    marginBottom: spacing.lg,
+  },
+  modalActions: {
+    flexDirection: 'row',
+    gap: spacing.md,
+    justifyContent: 'flex-end',
+  },
+});
